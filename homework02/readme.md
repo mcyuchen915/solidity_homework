@@ -29,5 +29,8 @@ Sepolia测试网：合约地址：0xd4aCA4F9230dAc8978DB14fc4A181B8488F0635A
 <img width="1028" height="460" alt="image" src="https://github.com/user-attachments/assets/f70a82f3-6e66-4a5d-9fa0-9813d251b904" />
 4、getTop3Donors函数
 <img width="1305" height="496" alt="image" src="https://github.com/user-attachments/assets/28bf2df2-3ba1-4118-ac2f-ad163dbc6be3" />
+5、withdraw函数
+<img width="1124" height="494" alt="image" src="https://github.com/user-attachments/assets/44c38589-ec8e-4002-bc6f-02d30f77c384" />
+
 
 
