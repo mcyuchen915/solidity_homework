@@ -19,7 +19,15 @@
 4、getTop3Donors函数，捐赠排行榜：返回捐赠金额前3的地址及金额
 
 测试网部署地址
-Sepolia 测试网：0xd4aCA4F9230dAc8978DB14fc4A181B8488F0635A
+Sepolia测试网：合约地址：0xd4aCA4F9230dAc8978DB14fc4A181B8488F0635A
 测试截图：
 1、部署成功截图
 <img width="1169" height="520" alt="0681e484-2f41-49d1-9439-2354028ab542" src="https://github.com/user-attachments/assets/2ebcfc3d-78a0-481a-8d08-10283dcca440" />
+2、donate函数截图
+<img width="1231" height="495" alt="image" src="https://github.com/user-attachments/assets/f6d5d2dd-6688-48a3-8b27-5a647b8fd2c9" />
+3、getDonation函数截图
+<img width="1028" height="460" alt="image" src="https://github.com/user-attachments/assets/f70a82f3-6e66-4a5d-9fa0-9813d251b904" />
+4、getTop3Donors函数
+<img width="1305" height="496" alt="image" src="https://github.com/user-attachments/assets/28bf2df2-3ba1-4118-ac2f-ad163dbc6be3" />
+
+
