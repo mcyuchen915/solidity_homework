@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.34;
 import {Script, console} from "forge-std/Script.sol";
+import {BeggingContract} from "src/homework02/BeggingContract.sol";
 
 
-contract MyNFTAuctionScript is Script {
+contract BeggingContractScript is Script {
 
     function setUp() public {}
 
     function run() public {
         uint256 deployerKey = vm.envUint("PRIVATE_KEY");
-        address owner = vm.envAddress("OWNER_ADDRESS");
 
         vm.startBroadcast(deployerKey);
         // 部署BeggingContract，暂定duration 5天
