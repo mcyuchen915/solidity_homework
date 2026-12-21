@@ -4,13 +4,13 @@ pragma solidity 0.8.34;
 import "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
-import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
-import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {AggregatorV3Interface} from "@chainlink/contracts/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
 
 // 拍卖合约
-contract MyNFTAuction is Initializable, ReentrancyGuard {
+contract MyNFTAuction is Initializable, ReentrancyGuardTransient {
     uint8 private constant USD_DECIMALS = 8;
     // ETH兑换USD价格feed
     address private constant ETH_USD_FEED = 0x694AA1769357215DE4FAC081bf1f309aDC325306;
@@ -74,6 +74,7 @@ contract MyNFTAuction is Initializable, ReentrancyGuard {
     }
 
     // 初始化,调用后实现合约自身就永远无法再被初始化，只能通过代理来执行 initialize
+    /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
         _disableInitializers();
     }

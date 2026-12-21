@@ -44,6 +44,7 @@ contract MyNFTAuctionV2 is MyNFTAuction {
     event FeeWithdrawn(address indexed recipient, address indexed token, uint256 amount);
     
     // 初始化,调用后实现合约自身就永远无法再被初始化，只能通过代理来执行 initialize
+    /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
         _disableInitializers();
     }
