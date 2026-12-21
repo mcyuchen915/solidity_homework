@@ -73,9 +73,9 @@ Sepolia测试网：合约地址：0xd4aCA4F9230dAc8978DB14fc4A181B8488F0635A
 
 部署地址：
     测试网的合约地址
-    1、MyNFT地址：
-    2、MyNFTAuction地址：
-    3、MyNFTAuctionV2地址：
+    1、MyNFT地址：0x3a449097CFccB4A6FB273c9d6C2044deFCB1ab10
+    2、MyNFTAuction地址：0x26fcfA6C784e30e6D0606C16A5730b9437788F67
+    3、MyNFTAuctionV2地址：0xc4bd05204D5DE73F4Aa10f530F8caaB652DB8033
 
 运行测试：
     forge test 全部测试
