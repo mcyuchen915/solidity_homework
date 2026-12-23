@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
+
 // 题目描述：将两个有序数组合并为一个有序数组。
 contract MergeSortedArray {
     /**
@@ -19,7 +20,7 @@ contract MergeSortedArray {
         // 提前申请好精确大小的内存空间 (len1 + len2)
         // 避免在循环中使用 push()，因为 push() 会触发多次内存扩容，非常昂贵
         uint256[] memory result = new uint256[](len1 + len2);
-        
+
         uint256 i = 0; // arr1 的指针
         uint256 j = 0; // arr2 的指针
         uint256 k = 0; // result 的指针

@@ -8,17 +8,16 @@ import {MyNFTAuction} from "./MyNFTAuction.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 contract MyNFTAuctionV2 is MyNFTAuction {
-    
-    using Math for uint256; 
+    using Math for uint256;
 
     /*==================新增手续费功能=====================*/
     uint256 public constant MAX_FEE_BPS = 1000; // 硬顶 10%，（基点，10000 = 100%）
-    uint256 public constant MAX_TIERS = 5;     // 档位数量上限
-   
+    uint256 public constant MAX_TIERS = 5; // 档位数量上限
+
     // 基于金额区间的阶梯费率（单位：基点 BPS，100 = 1%），例如：<1 ETH 收 5%，1-10 ETH 收 3%，>10 ETH 收 1.5%）。
     struct FeeTier {
         uint256 maxUsdValue; // 该档位成交价上限（不含），单位 wei
-        uint256 feeBps;    // 该档位费率，基点（100 = 1%）
+        uint256 feeBps; // 该档位费率，基点（100 = 1%）
     }
     // 手续费档位
     FeeTier[] public feeTiers;
@@ -42,20 +41,20 @@ contract MyNFTAuctionV2 is MyNFTAuction {
     event FeeAccrued(address indexed recipient, address indexed token, uint256 amount);
     // 手续费领取事件
     event FeeWithdrawn(address indexed recipient, address indexed token, uint256 amount);
-    
+
     // 初始化,调用后实现合约自身就永远无法再被初始化，只能通过代理来执行 initialize
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
         _disableInitializers();
     }
 
-     /// V2 初始化：仅设置新增变量，不重复调用父合约 initializer
+    /// V2 初始化：仅设置新增变量，不重复调用父合约 initializer
     function initializeV2(uint256 feeBps) external reinitializer(2) {
         require(feeBps > 0 && feeBps <= MAX_FEE_BPS, "feeBps too high");
         uint256 oldBps = fallbackFeeBps;
         fallbackFeeBps = feeBps;
-        // 默认手续费接收地址为合约部署者，合约部署者可以通过 setFeeRecipient 方法设置新的接收地址
-        feeRecipient = msg.sender;
+        // 默认手续费接收地址为admin,admin可以通过 setFeeRecipient 方法设置新的接收地址
+        feeRecipient = admin;
         emit FallbackFeeBpsUpdated(oldBps, feeBps);
         emit FeeRecipientUpdated(address(0), msg.sender);
     }
@@ -65,7 +64,7 @@ contract MyNFTAuctionV2 is MyNFTAuction {
      * @param _auctionId 拍卖ID
      * @notice 扣手续费进行结算
      */
-     function withdraw(uint256 _auctionId) external override nonReentrant{
+    function withdraw(uint256 _auctionId) external override nonReentrant {
         Auction storage auction = auctions[_auctionId];
         // 结束才能提款
         require(block.timestamp >= auction.startingTime + auction.duration, "Auction not ended");
@@ -81,12 +80,15 @@ contract MyNFTAuctionV2 is MyNFTAuction {
 
     /// @dev 卖家结算：将手续费记为待领并把净额转给卖家，拆分以降低栈深度
     function _settleSeller(uint256 _auctionId, Auction storage auction) internal {
+        require(feeRecipient != address(0), "feeRecipient not set");
         require(!sellerSettled[_auctionId], "seller already settled");
         uint256 bidMethod = auction.highestBidMethod;
         require(auction.highestBidInDollar > 0 && auction.highestBid > 0, "highestBid is 0");
         sellerSettled[_auctionId] = true;
 
         (uint256 feeAmount, uint256 sellerAmount) = _computeSellerAmounts(auction, bidMethod);
+        auction.highestBid = 0;
+        auction.highestBidInDollar = 0;
         emit Withdraw(msg.sender, sellerAmount);
         if (bidMethod == 1) {
             // 手续费记为待领，避免接收方无法接收ETH时阻塞卖家结算
@@ -94,7 +96,7 @@ contract MyNFTAuctionV2 is MyNFTAuction {
             emit FeeAccrued(feeRecipient, address(0), feeAmount);
             emit Transfer(address(this), feeRecipient, feeAmount);
             emit Transfer(address(this), msg.sender, sellerAmount);
-            (bool successSeller, ) = payable(msg.sender).call{value: sellerAmount}("");
+            (bool successSeller,) = payable(msg.sender).call{value: sellerAmount}("");
             require(successSeller, "Transfer seller failed");
         } else {
             // 手续费记为待领，接收方后续自行领取
@@ -118,9 +120,13 @@ contract MyNFTAuctionV2 is MyNFTAuction {
         uint8 ethOrTokenDecimals = bidMethod == 1 ? 18 : IERC20Metadata(auction.paymentToken).decimals();
         // feeUSDAmount 来自 highestBidInDollar，精度为 8（与 USD_DECIMALS 一致）
         if (bidMethod == 1) {
-            feeAmount = _usdToEth(feeUSDAmount, 8, auction.ethOrTokenUsdPrice, ethOrTokenDecimals, auction.ethOrTokenUsdPriceDecimals);
+            feeAmount = _usdToEth(
+                feeUSDAmount, 8, auction.ethOrTokenUsdPrice, ethOrTokenDecimals, auction.ethOrTokenUsdPriceDecimals
+            );
         } else {
-            feeAmount = _usdToToken(feeUSDAmount, 8, auction.ethOrTokenUsdPrice, ethOrTokenDecimals, auction.ethOrTokenUsdPriceDecimals);
+            feeAmount = _usdToToken(
+                feeUSDAmount, 8, auction.ethOrTokenUsdPrice, ethOrTokenDecimals, auction.ethOrTokenUsdPriceDecimals
+            );
         }
         sellerAmount = auction.highestBid - feeAmount;
     }
@@ -156,7 +162,13 @@ contract MyNFTAuctionV2 is MyNFTAuction {
      * @param ethDecimals ETH->USD 价格，按 ethUsdDecimals 缩放
      * @param ethUsdDecimals 价格馈送精度，通常
      */
-    function _usdToEth(uint256 usdAmount, uint256 usdDecimals, uint256 ethUsdPrice, uint256 ethDecimals, uint256 ethUsdDecimals) internal pure returns (uint256) {
+    function _usdToEth(
+        uint256 usdAmount,
+        uint256 usdDecimals,
+        uint256 ethUsdPrice,
+        uint256 ethDecimals,
+        uint256 ethUsdDecimals
+    ) internal pure returns (uint256) {
         // 目标：ethAmount = usdAmount * 10^ethUsdDecimals * 10^ethDecimals
         //                    / (10^usdDecimals * ethUsdPrice)
         //
@@ -177,14 +189,21 @@ contract MyNFTAuctionV2 is MyNFTAuction {
         }
     }
 
-    /**@dev usd 转 token 
+    /**
+     * @dev usd 转 token
      * @param usdAmount USD 数量，按 usdDecimals 缩放
      * @param usdDecimals USD 精度，如 6
      * @param tokenDecimals Token 精度，通常6或8
      * @param tokenUsdPrice Token->USD 价格，按 tokenUsdDecimals 缩放
      * @param tokenUsdDecimals 价格馈送精度，通常 8
-    */
-    function _usdToToken(uint256 usdAmount, uint256 usdDecimals, uint256 tokenUsdPrice, uint256 tokenDecimals, uint256 tokenUsdDecimals) internal pure returns (uint256) {
+     */
+    function _usdToToken(
+        uint256 usdAmount,
+        uint256 usdDecimals,
+        uint256 tokenUsdPrice,
+        uint256 tokenDecimals,
+        uint256 tokenUsdDecimals
+    ) internal pure returns (uint256) {
         // 目标：tokenAmount = usdAmount * 10^tokenUsdDecimals * 10^tokenDecimals / (10^usdDecimals * tokenUsdPrice)
         // 与 _usdToEth 完全同构，只是把 ethDecimals/ethUsdDecimals 换成 tokenDecimals/tokenUsdDecimals。
 
@@ -208,6 +227,7 @@ contract MyNFTAuctionV2 is MyNFTAuction {
     function getFeeRecipient() external view returns (address) {
         return feeRecipient;
     }
+
     //  设置手续费接收地址
     function setFeeRecipient(address _feeRecipient) external onlyAdmin {
         require(_feeRecipient != address(0), "feeRecipient is zero address");
@@ -215,6 +235,7 @@ contract MyNFTAuctionV2 is MyNFTAuction {
         feeRecipient = _feeRecipient;
         emit FeeRecipientUpdated(oldRecipient, _feeRecipient);
     }
+
     /*==================新增手续费功能=====================*/
     /*
     示例档位：< 100 USD → 5%，< 1000 USD → 3%，≥ 1000 USD → 1.5%。对应 maxUsdValue 为 100e8、1000e8、type(uint256).max。
@@ -231,7 +252,8 @@ contract MyNFTAuctionV2 is MyNFTAuction {
     function setFeeTiers(FeeTier[] calldata tiers, uint256 fallbackBps) external onlyAdmin {
         require(tiers.length <= MAX_TIERS && tiers.length > 0, "too many tiers");
         require(fallbackBps > 0 && fallbackBps <= MAX_FEE_BPS, "fallback too high");
-
+        // 设置手续费接收地址
+        require(feeRecipient != address(0), "feeRecipient not set");
         delete feeTiers;
 
         uint256 prevMax = 0;
@@ -246,7 +268,7 @@ contract MyNFTAuctionV2 is MyNFTAuction {
         emit FallbackFeeBpsUpdated(oldBps, fallbackBps);
         emit FeeTiersUpdated(tiers.length, fallbackBps);
     }
-   
+
     // 获取动态费率
     function _getDynamicFeeBps(uint256 amount) internal view returns (uint256) {
         uint256 usdValue = amount;
@@ -255,8 +277,8 @@ contract MyNFTAuctionV2 is MyNFTAuction {
                 return feeTiers[i].feeBps;
             }
         }
-        // 如果没有命中任何档位，则使用兜底费率    
-        return fallbackFeeBps; 
+        // 如果没有命中任何档位，则使用兜底费率
+        return fallbackFeeBps;
     }
 
     // 预留存储间隙，便于后续版本新增变量, 避免合约升级时，变量位置发生变化，导致数据丢失，当前合约加上_gap共占用6个

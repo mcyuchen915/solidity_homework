@@ -2,7 +2,6 @@
 pragma solidity ^0.8.34;
 
 contract BinarySearch {
-    
     /**
      * @notice 在有序数组中查找目标值是否存在
      * @dev 使用 memory 参数，避免昂贵的存储读写

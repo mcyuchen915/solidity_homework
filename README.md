@@ -42,6 +42,7 @@ Sepolia测试网：合约地址：0xd4aCA4F9230dAc8978DB14fc4A181B8488F0635A
     3、结束拍卖：拍卖结束后，NFT 转移给出价最高者，资金转移给卖家。
     4、提现：允许卖家将资金转账到卖家地址。
     5、initialize函数，参数管理员地址
+    ReentrancyGuardTransient 依赖 Cancun 瞬态存储；Sepolia 支持，但移植到不支持 EIP-1153 的链会直接 invalid opcode
     MyAuctionV2升级合约功能：
     1、手续费按档位动态比例收费，函数setFeeTiers，参数FeeTier[]费率数组,例如[(10000000000,500),(100000000000,300),(115792089237316195423570985008687907853269984665640564039457584007913129639935,150)]，uint256 fallbackBps兜底费率
     2、增加手续费上限MAX_FEE_BPS = 10%
@@ -72,10 +73,8 @@ Sepolia测试网：合约地址：0xd4aCA4F9230dAc8978DB14fc4A181B8488F0635A
     3、升级MyAuction合约，部署MyAuctionV2合约，参数proxy地址，初始化initializeV2，参数兜底手续费费率，300表示3%，上限10%
 
 部署地址：
-    测试网的合约地址
-    1、MyNFT地址：0x3a449097CFccB4A6FB273c9d6C2044deFCB1ab10
-    2、MyNFTAuction地址：0x26fcfA6C784e30e6D0606C16A5730b9437788F67
-    3、MyNFTAuctionV2地址：0xc4bd05204D5DE73F4Aa10f530F8caaB652DB8033
+    测试网的合约地址：
+    proxy合约地址：0x33c01a49B6331DDAc0F20aE1BAa90aBB89CB72b1
 
 运行测试：
     forge test 全部测试

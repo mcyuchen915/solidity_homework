@@ -129,16 +129,7 @@ contract ReverseStringTest is Test {
 
     /// @dev 从有效 UTF-8 字符集中组合，验证码点级反转正确性
     function testFuzz_ValidUtf8RoundTrip(uint256 seed) public view {
-        string[8] memory chars = [
-            "a",
-            "Z",
-            "9",
-            "!",
-            unicode"你",
-            unicode"好",
-            unicode"é",
-            unicode"😀"
-        ];
+        string[8] memory chars = ["a", "Z", "9", "!", unicode"你", unicode"好", unicode"é", unicode"😀"];
         uint256 count = (seed % 12) + 1;
 
         bytes memory input;

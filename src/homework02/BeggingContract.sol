@@ -12,8 +12,8 @@ contract BeggingContract is Ownable {
     address[] public donationList;
     // 3、时间限制：仅在指定时间段内可捐赠
     uint256 public donateStartTime; // 捐赠开始时间（部署合约时初始化）
-    uint256 public donateEndTime;   // 捐赠结束时间
-    
+    uint256 public donateEndTime; // 捐赠结束时间
+
     // 1、捐赠事件：记录每次捐赠的地址和金额（indexed便于检索）
     event Donation(address indexed donor, uint256 amount);
     // 直接转账接收事件
@@ -21,12 +21,11 @@ contract BeggingContract is Ownable {
     // 提现事件
     event Withdraw(address indexed owner, uint256 amount);
 
-
     // 构造函数：初始化合约所有者（继承Ownable，默认部署者为所有者）+ 捐赠时间范围
     constructor(uint256 duration) Ownable(msg.sender) {
         require(duration >= 60, "Duration must be ge 1 minute");
         donateStartTime = block.timestamp; // 部署时的区块时间
-        donateEndTime = block.timestamp + duration; 
+        donateEndTime = block.timestamp + duration;
     }
 
     // 1. 捐赠函数：接收以太币并记录捐赠信息
@@ -59,7 +58,7 @@ contract BeggingContract is Ownable {
         // 将合约余额转账给所有者
         emit Withdraw(owner(), balance);
         // payable(owner()).transfer(balance);
-        (bool ok, ) = payable(owner()).call{value: balance}("");
+        (bool ok,) = payable(owner()).call{value: balance}("");
         require(ok, "Withdraw failed");
     }
 
@@ -69,16 +68,13 @@ contract BeggingContract is Ownable {
     }
 
     // 捐赠排行榜：返回捐赠金额前3的地址及金额
-    function getTop3Donors() public view returns (
-        address[3] memory topAddresses,
-        uint256[3] memory topAmounts
-    ) {
+    function getTop3Donors() public view returns (address[3] memory topAddresses, uint256[3] memory topAmounts) {
         // 临时变量存储前3名（初始化为0地址和0金额）
         address[3] memory tempAddresses;
         uint256[3] memory tempAmounts;
         // 捐赠者数组长度
         uint256 len = donationList.length;
-        
+
         for (uint256 i = 0; i < len; i++) {
             address donor = donationList[i];
             uint256 amount = donations[donor];
@@ -121,5 +117,4 @@ contract BeggingContract is Ownable {
     fallback() external payable {
         revert("Fallback function is not allowed");
     }
-
 }

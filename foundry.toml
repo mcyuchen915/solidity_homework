@@ -56,9 +56,9 @@ exclude_tests = true
 skip_files = ["script/**", "src/mocks/**"]
 keep_optimizer = true
 
-#forge coverage --report gaps --report-file ./coverage-gaps.json 可生成覆盖率缺口报告coverage-gaps.json
 #forge test --md -vv > test-report.md
 #coverage-report
+#forge coverage
 [profile.coverage]
 via_ir = true
 optimizer = true

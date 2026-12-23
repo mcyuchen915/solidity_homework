@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
+
 // 反转字符串 (Reverse String)
 // 题目描述：反转一个字符串。输入 "abcde"，输出 "edcba"
 // 支持ASCII和UTF-8
@@ -58,8 +59,8 @@ contract ReverseString {
         uint8 second = uint8(data[i + 1]);
         // 排除过长编码和 UTF-16 代理项区，保证按码点切分
         if (
-            (first == 0xE0 && second < 0xA0) || (first == 0xED && second >= 0xA0)
-                || (first == 0xF0 && second < 0x90) || (first == 0xF4 && second > 0x8F)
+            (first == 0xE0 && second < 0xA0) || (first == 0xED && second >= 0xA0) || (first == 0xF0 && second < 0x90)
+                || (first == 0xF4 && second > 0x8F)
         ) {
             return 1;
         }

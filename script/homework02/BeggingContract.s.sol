@@ -3,9 +3,7 @@ pragma solidity ^0.8.34;
 import {Script, console} from "forge-std/Script.sol";
 import {BeggingContract} from "src/homework02/BeggingContract.sol";
 
-
 contract BeggingContractScript is Script {
-
     function setUp() public {}
 
     function run() public {

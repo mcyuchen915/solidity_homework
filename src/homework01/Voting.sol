@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.34;
+
 // 一个mapping来存储候选人的得票数
 // 一个vote函数，允许用户投票给某个候选人
 // 一个getVotes函数，返回某个候选人的得票数
 // 一个resetVotes函数，重置所有候选人的得票数
 contract Voting {
-    
     // --- 状态变量定义 ---
     // immutable 变量部署后不再存储，省 Gas
     address public immutable owner;
 
     // 候选人名单
     string[] public candidateList;
-    
+
     // candidate => 投票数映射
     mapping(string => uint256) public votesReceived;
 
     // 核心优化: 使用 "轮次" 机制
     uint256 public currentRound;
-    
+
     // 记录用户在第几轮投了票 (记录轮次号比记录 bool 更灵活，且便于重置)
     mapping(address => uint256) public voterRound;
 

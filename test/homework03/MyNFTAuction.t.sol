@@ -61,6 +61,8 @@ contract MyNFTAuctionTest is Test {
 
     address private constant ETH_USD_FEED = 0x694AA1769357215DE4FAC081bf1f309aDC325306;
     address private constant USDC_USD_FEED = 0xA2F78ab2355fe2f984D808B5CeE7FD0A93D5270E;
+    // start() 白名单限定的 Sepolia USDC 地址
+    address private constant USDC = 0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238;
 
     int256 private constant ETH_PRICE = 2000e8; // 2000 USD, 8 decimals
     int256 private constant USDC_PRICE = 1e8; // 1 USD, 8 decimals
@@ -73,17 +75,13 @@ contract MyNFTAuctionTest is Test {
         _mockFeed(ETH_USD_FEED, ETH_PRICE);
         _mockFeed(USDC_USD_FEED, USDC_PRICE);
 
-        usdc = new MockERC20();
+        // 在 start() 白名单地址上部署测试 ERC20 运行时代码，使代币出价与结算可本地执行
+        vm.etch(USDC, type(MockERC20).runtimeCode);
+        usdc = MockERC20(USDC);
         auction = _deployProxyV2();
 
-        // start() 使用 safeTransferFrom 将 NFT 转入拍卖合约，代理本身未实现 IERC721Receiver，
-        // 这里模拟回调成功，等价于实现合约实现了 onERC721Received。
-        vm.mockCall(
-            address(auction),
-            abi.encodeWithSelector(IERC721Receiver.onERC721Received.selector),
-            abi.encode(IERC721Receiver.onERC721Received.selector)
-        );
-
+        // 真实 TransparentUpgradeableProxy 通过 delegatecall 命中实现合约的 onERC721Received，
+        // 无需 mock 回调即可让 start() 中的 safeTransferFrom 成功。
         // V2 必须在代理上执行 reinitializer(2)，否则 feeRecipient 为零地址
         vm.prank(ADMIN);
         auction.initializeV2(DEFAULT_FEE_BPS);
@@ -108,8 +106,7 @@ contract MyNFTAuctionTest is Test {
     function _deployProxyV2() private returns (MyNFTAuctionV2) {
         MyNFTAuctionV2 impl = new MyNFTAuctionV2();
         bytes memory initData = abi.encodeCall(MyNFTAuction.initialize, (ADMIN));
-        TransparentUpgradeableProxy proxy =
-            new TransparentUpgradeableProxy(address(impl), PROXY_ADMIN, initData);
+        TransparentUpgradeableProxy proxy = new TransparentUpgradeableProxy(address(impl), PROXY_ADMIN, initData);
         return MyNFTAuctionV2(address(proxy));
     }
 
@@ -123,11 +120,7 @@ contract MyNFTAuctionTest is Test {
             abi.encodeWithSelector(AggregatorV3Interface.latestRoundData.selector),
             abi.encode(uint80(1), answer, uint256(block.timestamp), updatedAt, uint80(1))
         );
-        vm.mockCall(
-            feed,
-            abi.encodeWithSelector(AggregatorV3Interface.decimals.selector),
-            abi.encode(uint8(8))
-        );
+        vm.mockCall(feed, abi.encodeWithSelector(AggregatorV3Interface.decimals.selector), abi.encode(uint8(8)));
     }
 
     function _startAuction(address paymentToken) private returns (uint256 id) {
@@ -136,6 +129,17 @@ contract MyNFTAuctionTest is Test {
         vm.prank(ADMIN);
         auction.start(ADMIN, 1, address(nft), START_PRICE, DURATION, paymentToken);
         // start 改为先自增后存储，首个拍卖 ID 为 1，auctionId() 即刚创建的 ID
+        id = auction.auctionId();
+    }
+
+    /// @dev 用新的 tokenId 发起另一场拍卖，用于多场拍卖的手续费累加/档位边界测试
+    function _startNewNftAuction(uint256 nftId) private returns (uint256 id) {
+        vm.prank(ADMIN);
+        nft.mint(ADMIN, nftId);
+        vm.prank(ADMIN);
+        nft.approve(address(auction), nftId);
+        vm.prank(ADMIN);
+        auction.start(ADMIN, nftId, address(nft), START_PRICE, DURATION, address(usdc));
         id = auction.auctionId();
     }
 
@@ -148,6 +152,12 @@ contract MyNFTAuctionTest is Test {
         vm.warp(block.timestamp + DURATION + 1);
         vm.prank(ADMIN); // endBidding 已加 onlyAdmin
         auction.endBidding(id);
+    }
+
+    function _settleAndSettleSeller(uint256 id) private {
+        _settle(id);
+        vm.prank(ADMIN);
+        auction.withdraw(id);
     }
 
     /// @dev 与合约换算路径一致：USD(8) -> bps 手续费(USD) -> 按当前 ETH 价格折回 wei
@@ -185,17 +195,21 @@ contract MyNFTAuctionTest is Test {
         assertEq(usdcDecimals, 8);
     }
 
-    function test_getPriceRevertStalePrice() public {
+    function test_getPriceRevertFutureUpdatedAt() public {
         vm.warp(10_000);
-        // 价格更新时间早于当前时间 2 小时，超过 1 小时阈值
-        _mockFeedWithUpdatedAt(ETH_USD_FEED, ETH_PRICE, block.timestamp - 7200);
-        vm.expectRevert("stale price");
+        // updatedAt 晚于区块时间，防止时钟偏移导致算术下溢
+        _mockFeedWithUpdatedAt(ETH_USD_FEED, ETH_PRICE, block.timestamp + 1);
+        vm.expectRevert("invalid updatedAt");
         auction.getPriceInDollarAndDecimals(1);
     }
 
-    function test_getPriceRevertZeroUpdatedAt() public {
-        _mockFeedWithUpdatedAt(USDC_USD_FEED, USDC_PRICE, 0);
-        vm.expectRevert("stale price");
+    function test_getPriceRevertIncompleteRound() public {
+        vm.mockCall(
+            USDC_USD_FEED,
+            abi.encodeWithSelector(AggregatorV3Interface.latestRoundData.selector),
+            abi.encode(uint80(0), USDC_PRICE, uint256(block.timestamp), uint256(block.timestamp), uint80(0))
+        );
+        vm.expectRevert("incomplete round");
         auction.getPriceInDollarAndDecimals(2);
     }
 
@@ -352,18 +366,15 @@ contract MyNFTAuctionTest is Test {
         auction.start(ADMIN, 1, address(nft), START_PRICE, DURATION, address(usdc));
     }
 
-    function test_startRevertNftReceiverRejects() public {
-        // 移除 onERC721Received 的 mock，safeTransferFrom 应回退
-        vm.mockCallRevert(
-            address(auction),
-            abi.encodeWithSelector(IERC721Receiver.onERC721Received.selector),
-            "not a receiver"
-        );
-        vm.prank(ADMIN);
-        nft.approve(address(auction), 1);
-        vm.prank(ADMIN);
-        vm.expectRevert();
-        auction.start(ADMIN, 1, address(nft), START_PRICE, DURATION, address(usdc));
+    /// @dev 真实回调：清空所有 mock 后，代理 delegatecall 到实现的 onERC721Received 返回魔法值，
+    ///      且 start() 中的 safeTransferFrom 顺利完成 NFT 托管
+    function test_onERC721ReceivedRealCallbackEnablesStart() public {
+        vm.clearMockedCalls();
+        assertEq(auction.onERC721Received(ADMIN, SELLER, 1, hex""), IERC721Receiver.onERC721Received.selector);
+
+        uint256 id = _startAuction(address(usdc));
+        assertEq(nft.ownerOf(1), address(auction));
+        assertEq(_getAuction(id).seller, ADMIN);
     }
 
     // ==================== cancel ====================
@@ -507,8 +518,7 @@ contract MyNFTAuctionTest is Test {
         assertEq(a.highestBidMethod, 1);
         // BIDDER1 原用 token 出价 100e6，被超越后记入 tokenBids 以便按 token 退款
         assertEq(auction.tokenBids(id, BIDDER1), 100e6);
-        assertEq(auction.bids(id, BIDDER1), 0);
-        assertEq(auction.bidMethods(id, BIDDER1), 2);
+        assertEq(auction.ethBids(id, BIDDER1), 0);
     }
 
     function test_ethBidOutbidByToken() public {
@@ -525,9 +535,8 @@ contract MyNFTAuctionTest is Test {
         assertEq(a.highestBidder, BIDDER2);
         assertEq(a.highestBidMethod, 2);
         // BIDDER1 原用 ETH 出价 0.05 ether，被超越后记入 bids 以便按 ETH 退款
-        assertEq(auction.bids(id, BIDDER1), 0.05 ether);
+        assertEq(auction.ethBids(id, BIDDER1), 0.05 ether);
         assertEq(auction.tokenBids(id, BIDDER1), 0);
-        assertEq(auction.bidMethods(id, BIDDER1), 1);
     }
 
     function test_tokenBidRevertBelowHighest() public {
@@ -602,10 +611,9 @@ contract MyNFTAuctionTest is Test {
         auction.bid{value: 4 ether}(id, 4 ether);
 
         // 被超越者登记的是其自己的原出价：BIDDER1 被超越时为 2 ETH，BIDDER2 被超越时为 3 ETH
-        assertEq(auction.bids(id, BIDDER1), 2 ether);
-        assertEq(auction.bids(id, BIDDER2), 3 ether);
+        assertEq(auction.ethBids(id, BIDDER1), 2 ether);
+        assertEq(auction.ethBids(id, BIDDER2), 3 ether);
         assertEq(auction.tokenBids(id, BIDDER1), 0);
-        assertEq(auction.bidMethods(id, BIDDER2), 1);
     }
 
     // ==================== endBidding ====================
@@ -888,7 +896,7 @@ contract MyNFTAuctionTest is Test {
         _settle(id);
 
         // BIDDER1 最终以 4 ETH 成交，此前被 BIDDER2 超越时登记的是其原出价 2 ETH
-        uint256 refund = auction.bids(id, BIDDER1);
+        uint256 refund = auction.ethBids(id, BIDDER1);
         assertEq(refund, 2 ether);
         uint256 bidderBefore = BIDDER1.balance;
         uint256 sellerBefore = ADMIN.balance;
@@ -898,7 +906,7 @@ contract MyNFTAuctionTest is Test {
         auction.withdraw(id);
 
         assertEq(BIDDER1.balance, bidderBefore + refund);
-        assertEq(auction.bids(id, BIDDER1), 0);
+        assertEq(auction.ethBids(id, BIDDER1), 0);
         // 最高出价者提现不影响卖家与手续费接收方
         assertEq(ADMIN.balance, sellerBefore);
         assertEq(FEE_RECIPIENT.balance, recipientBefore);
@@ -931,7 +939,7 @@ contract MyNFTAuctionTest is Test {
         auction.withdraw(id);
 
         assertEq(BIDDER1.balance, bidderBefore + 2 ether);
-        assertEq(auction.bids(id, BIDDER1), 0);
+        assertEq(auction.ethBids(id, BIDDER1), 0);
     }
 
     function test_withdrawUsesFallbackFeeWhenAboveTiers() public {
@@ -1127,6 +1135,140 @@ contract MyNFTAuctionTest is Test {
         vm.prank(ADMIN);
         auction.setFeeRecipient(BIDDER1);
     }
+
+    // ==================== 5 条边界用例 ====================
+
+    /// @dev 起拍价相等：bidPrice == startingPriceInDollar 时严格大于校验应拒绝，最小增量即可通过
+    function test_bidRevertStartingPriceEqual() public {
+        uint256 id = _startAuction(address(usdc));
+
+        // 0.005 ETH * 2000 USD/ETH = 10e8 USD，与起拍价 10e8 完全相等
+        vm.prank(BIDDER1);
+        vm.expectRevert("below starting price");
+        auction.bid{value: 0.005 ether}(id, 0.005 ether);
+
+        // 10 USDC 折合 10e8 USD，同样与起拍价相等
+        vm.prank(BIDDER1);
+        usdc.approve(address(auction), 10e6 + 1);
+        vm.prank(BIDDER1);
+        vm.expectRevert("below starting price");
+        auction.bid(id, 10e6);
+
+        // 多 1 个最小 token 单位（0.000001 USD）即可超过起拍价
+        vm.prank(BIDDER1);
+        auction.bid(id, 10e6 + 1);
+        assertEq(_getAuction(id).highestBidInDollar, 10e8 + 100);
+    }
+
+    /// @dev 最高价相等：bidPrice == highestBidInDollar 时严格大于校验应拒绝
+    function test_bidRevertHighestBidEqual() public {
+        uint256 id = _startAuction(address(usdc));
+        vm.prank(BIDDER1);
+        auction.bid{value: 0.01 ether}(id, 0.01 ether); // 20e8 USD
+        assertEq(_getAuction(id).highestBidInDollar, 20e8);
+
+        // 相同 ETH 金额折合 20e8 USD，与最高价相等
+        vm.prank(BIDDER2);
+        vm.expectRevert("below highest bid");
+        auction.bid{value: 0.01 ether}(id, 0.01 ether);
+
+        // 20 USDC 折合 20e8 USD，同样与最高价相等
+        vm.prank(BIDDER2);
+        usdc.approve(address(auction), 20e6 + 1);
+        vm.prank(BIDDER2);
+        vm.expectRevert("below highest bid");
+        auction.bid(id, 20e6);
+
+        vm.prank(BIDDER2);
+        auction.bid(id, 20e6 + 1); // 20e8 + 100 USD
+        assertEq(_getAuction(id).highestBidder, BIDDER2);
+        assertEq(_getAuction(id).highestBidInDollar, 20e8 + 100);
+        assertEq(auction.ethBids(id, BIDDER1), 0.01 ether);
+    }
+
+    /// @dev 档位边界：命中条件是 "< maxUsdValue"，恰好等于档位上限时落入下一档/兜底费率
+    function test_feeTierBoundaryAtExactMaxUsdValue() public {
+        MyNFTAuctionV2.FeeTier[] memory tiers = new MyNFTAuctionV2.FeeTier[](2);
+        tiers[0] = MyNFTAuctionV2.FeeTier(100e8, 500);
+        tiers[1] = MyNFTAuctionV2.FeeTier(1000e8, 300);
+        vm.prank(ADMIN);
+        auction.setFeeTiers(tiers, 150);
+
+        // 刚好低于首档上限 100e8：命中首档 500 bps
+        uint256 id1 = _startNewNftAuction(2);
+        uint256 bidBelow = 0.05 ether - 5e9; // 100e8 - 1000 USD
+        vm.prank(BIDDER1);
+        auction.bid{value: bidBelow}(id1, bidBelow);
+        _settleAndSettleSeller(id1);
+        uint256 fee1 = _expectedFee(bidBelow, 500);
+        assertEq(auction.pendingEthFee(FEE_RECIPIENT), fee1);
+
+        // 恰好等于首档上限 100e8：不命中首档，落入第二档 300 bps
+        uint256 id2 = _startNewNftAuction(3);
+        vm.prank(BIDDER2);
+        auction.bid{value: 0.05 ether}(id2, 0.05 ether); // 100e8 USD
+        _settleAndSettleSeller(id2);
+        uint256 fee2 = _expectedFee(0.05 ether, 300);
+        assertEq(auction.pendingEthFee(FEE_RECIPIENT), fee1 + fee2);
+
+        // 恰好等于第二档上限 1000e8：不命中任何档位，落入兜底 150 bps
+        uint256 id3 = _startNewNftAuction(4);
+        vm.prank(BIDDER1);
+        auction.bid{value: 0.5 ether}(id3, 0.5 ether); // 1000e8 USD
+        _settleAndSettleSeller(id3);
+        uint256 fee3 = _expectedFee(0.5 ether, 150);
+        assertEq(auction.pendingEthFee(FEE_RECIPIENT), fee1 + fee2 + fee3);
+    }
+
+    /// @dev feeBps == MAX_FEE_BPS(1000)：10% 硬顶允许，1001 拒绝
+    function test_feeBpsAtMax1000() public {
+        MyNFTAuctionV2 fresh = _deployProxyV2();
+        vm.prank(ADMIN);
+        fresh.initializeV2(1000);
+        assertEq(fresh.fallbackFeeBps(), 1000);
+
+        vm.prank(ADMIN);
+        auction.setFeeTiers(_oneTier(type(uint256).max, 1000), 1000);
+
+        uint256 id = _startAuction(address(usdc));
+        vm.prank(BIDDER1);
+        auction.bid{value: 1 ether}(id, 1 ether);
+        _settle(id);
+
+        uint256 fee = _expectedFee(1 ether, 1000); // 0.1 ether
+        assertEq(fee, 0.1 ether);
+        uint256 sellerBefore = ADMIN.balance;
+        vm.prank(ADMIN);
+        auction.withdraw(id);
+
+        assertEq(auction.pendingEthFee(FEE_RECIPIENT), fee);
+        assertEq(ADMIN.balance, sellerBefore + 1 ether - fee);
+    }
+
+    /// @dev 两场拍卖手续费累加到同一接收方的待领余额，并可一次性领取
+    function test_feeAccumulatesAcrossTwoAuctions() public {
+        uint256 id1 = _startAuction(address(usdc));
+        vm.prank(BIDDER1);
+        auction.bid{value: 0.1 ether}(id1, 0.1 ether);
+        _settleAndSettleSeller(id1);
+        uint256 fee1 = _expectedFee(0.1 ether, DEFAULT_FEE_BPS);
+
+        uint256 id2 = _startNewNftAuction(2);
+        vm.prank(BIDDER2);
+        auction.bid{value: 1 ether}(id2, 1 ether);
+        _settleAndSettleSeller(id2);
+        uint256 fee2 = _expectedFee(1 ether, DEFAULT_FEE_BPS);
+
+        assertEq(auction.pendingEthFee(FEE_RECIPIENT), fee1 + fee2);
+        assertEq(address(auction).balance, fee1 + fee2);
+
+        uint256 recipientBefore = FEE_RECIPIENT.balance;
+        vm.prank(FEE_RECIPIENT);
+        auction.withdrawFee(address(0));
+        assertEq(FEE_RECIPIENT.balance, recipientBefore + fee1 + fee2);
+        assertEq(auction.pendingEthFee(FEE_RECIPIENT), 0);
+        assertEq(address(auction).balance, 0);
+    }
 }
 
 /// @dev 无 receive/fallback，无法接收 ETH 的合约
@@ -1198,6 +1340,7 @@ contract MyNFTAuctionV1Test is Test {
 
     address private constant ETH_USD_FEED = 0x694AA1769357215DE4FAC081bf1f309aDC325306;
     address private constant USDC_USD_FEED = 0xA2F78ab2355fe2f984D808B5CeE7FD0A93D5270E;
+    address private constant USDC = 0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238;
     int256 private constant ETH_PRICE = 2000e8;
     int256 private constant USDC_PRICE = 1e8;
     uint256 private constant START_PRICE = 10e8;
@@ -1206,20 +1349,17 @@ contract MyNFTAuctionV1Test is Test {
     function setUp() public {
         _mockFeed(ETH_USD_FEED, ETH_PRICE, 8);
         _mockFeed(USDC_USD_FEED, USDC_PRICE, 8);
-        usdc = new MockERC20();
+        // 为适配 start() 现有的 paymentToken == 0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238 白名单，
+        // 用 vm.etch(USDC, type(MockERC20).runtimeCode) 在该固定地址部署测试 ERC20 运行时代码，使代币出价/结算可本地执行
+        vm.etch(USDC, type(MockERC20).runtimeCode);
+        usdc = MockERC20(USDC);
 
         MyNFTAuction impl = new MyNFTAuction();
         bytes memory initData = abi.encodeCall(MyNFTAuction.initialize, (ADMIN));
-        TransparentUpgradeableProxy proxy =
-            new TransparentUpgradeableProxy(address(impl), PROXY_ADMIN, initData);
+        TransparentUpgradeableProxy proxy = new TransparentUpgradeableProxy(address(impl), PROXY_ADMIN, initData);
         auction = MyNFTAuction(address(proxy));
 
-        // mock NFT 接收回调，使 start 中 safeTransferFrom 成功
-        vm.mockCall(
-            address(auction),
-            abi.encodeWithSelector(IERC721Receiver.onERC721Received.selector),
-            abi.encode(IERC721Receiver.onERC721Received.selector)
-        );
+        // 真实代理 delegatecall 到实现的 onERC721Received，无需 mock 回调即可 start()
 
         vm.prank(ADMIN);
         nft = new MyNFT();
@@ -1236,11 +1376,7 @@ contract MyNFTAuctionV1Test is Test {
             abi.encodeWithSelector(AggregatorV3Interface.latestRoundData.selector),
             abi.encode(uint80(1), answer, uint256(block.timestamp), uint256(block.timestamp), uint80(1))
         );
-        vm.mockCall(
-            feed,
-            abi.encodeWithSelector(AggregatorV3Interface.decimals.selector),
-            abi.encode(decimals)
-        );
+        vm.mockCall(feed, abi.encodeWithSelector(AggregatorV3Interface.decimals.selector), abi.encode(decimals));
     }
 
     function _startAuction(address paymentToken) private returns (uint256 id) {
@@ -1265,8 +1401,7 @@ contract MyNFTAuctionV1Test is Test {
         MyNFTAuction impl = new MyNFTAuction();
         // 用 getVersion 作为 initData，使代理构造成功但不执行 initialize
         bytes memory initData = abi.encodeCall(MyNFTAuction.getVersion, ());
-        TransparentUpgradeableProxy proxy =
-            new TransparentUpgradeableProxy(address(impl), PROXY_ADMIN, initData);
+        TransparentUpgradeableProxy proxy = new TransparentUpgradeableProxy(address(impl), PROXY_ADMIN, initData);
         vm.expectRevert("invalid admin");
         MyNFTAuction(address(proxy)).initialize(address(0));
     }
@@ -1281,7 +1416,8 @@ contract MyNFTAuctionV1Test is Test {
         uint256 id = _startAuction(address(usdc));
         vm.prank(BIDDER1);
         auction.bid{value: 1 ether}(id, 1 ether);
-        _settle(id);
+        // V1 withdraw 为拉取模式：到期后直接由 withdraw 标记结束并结算
+        vm.warp(block.timestamp + DURATION + 1);
 
         uint256 sellerBefore = ADMIN.balance;
         vm.prank(ADMIN);
@@ -1298,7 +1434,7 @@ contract MyNFTAuctionV1Test is Test {
         usdc.approve(address(auction), 100e6);
         vm.prank(BIDDER1);
         auction.bid(id, 100e6);
-        _settle(id);
+        vm.warp(block.timestamp + DURATION + 1);
 
         uint256 sellerBefore = usdc.balanceOf(ADMIN);
         vm.prank(ADMIN);
@@ -1312,18 +1448,19 @@ contract MyNFTAuctionV1Test is Test {
         uint256 id = _startAuction(address(usdc));
         vm.prank(BIDDER1);
         auction.bid{value: 1 ether}(id, 1 ether);
-        _settle(id);
+        vm.warp(block.timestamp + DURATION + 1);
 
         vm.prank(ADMIN);
         auction.withdraw(id);
+        // 首次 withdraw 已将 auction.end 置为 true，二次调用被前置校验拦截
         vm.prank(ADMIN);
-        vm.expectRevert("seller already settled");
+        vm.expectRevert("Auction not ended");
         auction.withdraw(id);
     }
 
     function test_v1_sellerWithdrawNoBidReverts() public {
         uint256 id = _startAuction(address(usdc));
-        _settle(id);
+        vm.warp(block.timestamp + DURATION + 1);
 
         vm.prank(ADMIN);
         vm.expectRevert("bidAmount is zero");
@@ -1336,7 +1473,7 @@ contract MyNFTAuctionV1Test is Test {
         auction.bid{value: 1 ether}(id, 1 ether);
 
         vm.prank(BIDDER1);
-        vm.expectRevert("auction not ended");
+        vm.expectRevert("Auction not ended");
         auction.withdraw(id);
     }
 
@@ -1346,13 +1483,13 @@ contract MyNFTAuctionV1Test is Test {
         auction.bid{value: 2 ether}(id, 2 ether);
         vm.prank(BIDDER2);
         auction.bid{value: 3 ether}(id, 3 ether);
-        _settle(id);
+        vm.warp(block.timestamp + DURATION + 1);
 
         uint256 before = BIDDER1.balance;
         vm.prank(BIDDER1);
         auction.withdraw(id);
         assertEq(BIDDER1.balance, before + 2 ether);
-        assertEq(auction.bids(id, BIDDER1), 0);
+        assertEq(auction.ethBids(id, BIDDER1), 0);
     }
 
     function test_v1_bidderRefundToken() public {
@@ -1365,7 +1502,7 @@ contract MyNFTAuctionV1Test is Test {
         usdc.approve(address(auction), 200e6);
         vm.prank(BIDDER2);
         auction.bid(id, 200e6);
-        _settle(id);
+        vm.warp(block.timestamp + DURATION + 1);
 
         uint256 before = usdc.balanceOf(BIDDER1);
         vm.prank(BIDDER1);
@@ -1378,7 +1515,7 @@ contract MyNFTAuctionV1Test is Test {
         uint256 id = _startAuction(address(usdc));
         vm.prank(BIDDER1);
         auction.bid{value: 1 ether}(id, 1 ether);
-        _settle(id);
+        vm.warp(block.timestamp + DURATION + 1);
 
         vm.prank(BIDDER1);
         vm.expectRevert("bidAmount is zero");
@@ -1567,24 +1704,24 @@ contract MyNFTAuctionV1Test is Test {
         auction.endBidding(id);
     }
 
-    function test_v1_getPriceInvalidAnswer() public {
+    function test_v1_getPriceIncompleteRound() public {
         vm.mockCall(
             ETH_USD_FEED,
             abi.encodeWithSelector(AggregatorV3Interface.latestRoundData.selector),
-            abi.encode(uint80(1), int256(0), uint256(block.timestamp), uint256(block.timestamp), uint80(1))
+            abi.encode(uint80(1), ETH_PRICE, uint256(block.timestamp), uint256(block.timestamp), uint80(0))
         );
-        vm.expectRevert("invalid price");
+        vm.expectRevert("incomplete round");
         auction.getPriceInDollarAndDecimals(1);
     }
 
-    function test_v1_getPriceStale() public {
-        vm.warp(10000);
+    function test_v1_getPriceFutureUpdatedAt() public {
+        vm.warp(10_000);
         vm.mockCall(
             ETH_USD_FEED,
             abi.encodeWithSelector(AggregatorV3Interface.latestRoundData.selector),
-            abi.encode(uint80(1), ETH_PRICE, uint256(block.timestamp), uint256(100), uint80(1))
+            abi.encode(uint80(1), ETH_PRICE, uint256(block.timestamp), uint256(block.timestamp + 1), uint80(1))
         );
-        vm.expectRevert("stale price");
+        vm.expectRevert("invalid updatedAt");
         auction.getPriceInDollarAndDecimals(1);
     }
 }

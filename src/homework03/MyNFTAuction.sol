@@ -6,8 +6,9 @@ import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";
 import "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
-import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {AggregatorV3Interface} from "@chainlink/contracts/src/v0.8/shared/interfaces/AggregatorV3Interface.sol";
+
+import {IERC721Receiver} from "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
 
 // 拍卖合约
 contract MyNFTAuction is Initializable, ReentrancyGuardTransient {
@@ -18,7 +19,7 @@ contract MyNFTAuction is Initializable, ReentrancyGuardTransient {
     address private constant USDC_USD_FEED = 0xA2F78ab2355fe2f984D808B5CeE7FD0A93D5270E;
 
     // 管理员地址
-    address admin;
+    address public admin;
 
     // 拍卖信息
     struct Auction {
@@ -43,11 +44,9 @@ contract MyNFTAuction is Initializable, ReentrancyGuardTransient {
     }
 
     // 拍卖id => 买家地址 => 待退ETH金额（被超越时记录该买家自己的原出价）
-    mapping(uint256 => mapping(address => uint256)) public bids;
+    mapping(uint256 => mapping(address => uint256)) public ethBids;
     // 拍卖id => 买家地址 => 待退token金额（被超越时记录该买家自己的原出价）
     mapping(uint256 => mapping(address => uint256)) public tokenBids;
-    // 拍卖id => 买家地址 => 报价方式(1eth 2token)
-    mapping(uint256 => mapping(address => uint256)) public bidMethods;
     // 拍卖id
     uint256 public auctionId;
     // 拍卖id => 拍卖信息
@@ -73,6 +72,15 @@ contract MyNFTAuction is Initializable, ReentrancyGuardTransient {
         _;
     }
 
+    // OZ `ERC721._safeTransfer` 在转给合约地址时会回调 `onERC721Received`
+    // 没有此方法拍卖发起时的转账到合约出卡死，to 参数是一个智能合约地址（而非普通的外部账户 EOA），该合约必须满足以下条件：
+    // 必须实现 IERC721Receiver 接口：接收方合约必须包含 onERC721Received 函数。
+    // 必须返回正确的“魔法值”：在 onERC721Received 被调用后，必须返回特定的 4 字节选择器 0x150b7a02（即 bytes4(keccak256("onERC721Received(address,address,uint256,bytes)"))）。
+    // 如果返回值不正确，或者函数不存在、调用失败，转账都会回滚
+    function onERC721Received(address, address, uint256, bytes calldata) external pure returns (bytes4) {
+        return IERC721Receiver.onERC721Received.selector;
+    }
+
     // 初始化,调用后实现合约自身就永远无法再被初始化，只能通过代理来执行 initialize
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -82,6 +90,11 @@ contract MyNFTAuction is Initializable, ReentrancyGuardTransient {
     function initialize(address _admin) external initializer {
         require(_admin != address(0), "invalid admin");
         admin = _admin;
+    }
+
+    // 获取管理员地址
+    function getAdmin() external view returns (address) {
+        return admin;
     }
 
     /**
@@ -100,7 +113,7 @@ contract MyNFTAuction is Initializable, ReentrancyGuardTransient {
         address nft,
         uint256 startingPriceInDollar,
         uint256 duration,
-        address paymentToken 
+        address paymentToken
     ) external onlyAdmin {
         // 卖家地址校验
         require(seller != address(0), "invalid seller");
@@ -108,9 +121,9 @@ contract MyNFTAuction is Initializable, ReentrancyGuardTransient {
         require(nft != address(0), "Invalid NFT contract");
         // 拍卖持续时间校验
         require(duration >= 60, "duration not lt 1 min");
-        // 支付代币地址校验
-        require(paymentToken != address(0), "invalid payment token");
-        // 
+        // 支付代币地址校验,把 `paymentToken` 限定为 USDC,一旦 admin 配错（或代币本身可任意部署），拍卖会以毫无价值的代币成交，卖家损失真实 NFT。例如用部署 18 位精度的空气币 `WorthlessToken`
+        require(paymentToken == 0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238, "invalid payment token");
+        //
         IERC721 nftContract = IERC721(nft);
         // 验证 seller 是 NFT 所有者（admin 代挂单，详细校验以 seller 为准）
         require(nftContract.ownerOf(nftId) == seller, "Not the owner");
@@ -152,20 +165,21 @@ contract MyNFTAuction is Initializable, ReentrancyGuardTransient {
         require(auction.highestBidder == address(0), "auction has bids");
         auction.end = true;
         emit EndBid(_auctionId, auction.highestBidder, auction.highestBid);
-        // 无出价，安全地将 NFT 归还卖家
-        auction.nft.safeTransferFrom(address(this), auction.seller, auction.nftId);
+        // 无出价，将 NFT 归还卖家，若使用safeTransferFrom，卖家为合约时，会失败，需要先approve，所以改为transferFrom
+        auction.nft.transferFrom(address(this), auction.seller, auction.nftId);
     }
 
     /**
      * @dev 竞拍
      * @param _auctionId 拍卖ID
      * @param amount 报价数额，eth或者token数量
-     * @notice bids 和 bidMethods 不记录最高报价和报价方式
+     * @notice ethBids 和 tokenBids 分别记录eth和token的报价
      * @notice 如果有eth报价，msg.value > 0，否则为token报价
      */
     function bid(uint256 _auctionId, uint256 amount) external payable nonReentrant {
         Auction storage auction = auctions[_auctionId];
         require(auction.seller != msg.sender, "seller cannot bid");
+        // 想加价必须换地址；属设计取舍，没有这种要求可以去掉
         require(auction.highestBidder != msg.sender, "already highest bidder");
         require(auction.startingTime > 0, "auction not started");
         require(block.timestamp < auction.startingTime + auction.duration, "auction ended");
@@ -185,10 +199,19 @@ contract MyNFTAuction is Initializable, ReentrancyGuardTransient {
             // 查询授权额度
             uint256 allowance = IERC20(auction.paymentToken).allowance(msg.sender, address(this));
             require(allowance >= amount, "bid amount too low");
-
+            // =====================================bug修复逻辑======================//
             // 转账token给本合约
-            bool success = IERC20(auction.paymentToken).transferFrom(msg.sender, address(this), amount);
-            require(success, "token transfer failed");
+            // bool success = IERC20(auction.paymentToken).transferFrom(msg.sender, address(this), amount);
+            // require(success, "token transfer failed");
+            //==================================之前逻辑==============================//
+            // =====================================bug修复=======================//
+            // 1% 转账扣费的代币，`BIDDER1` 出价 `100e6` → 合约实际只收到 `99e6`（日志 `contract balance after bid: 99000000`），但 `tokenBids` 记 `100e6`；
+            // 被 ETH 出价超越后 `BIDDER1` 提现 `100e6` → 余额不足 revert，**这笔出价永远取不回**；若合约里还托管着其他拍卖的同一代币，会被挪用来垫付。
+            // 按余额差记账，或直接拒绝非标准代币
+            IERC20 payToken = IERC20(auction.paymentToken);
+            uint256 before = payToken.balanceOf(address(this));
+            require(payToken.transferFrom(msg.sender, address(this), amount), "token transfer failed");
+            require(payToken.balanceOf(address(this)) - before == amount, "fee-on-transfer not supported");
         }
 
         // 获取eth兑换usd价格和精度
@@ -205,11 +228,10 @@ contract MyNFTAuction is Initializable, ReentrancyGuardTransient {
             uint256 previousMethod = auction.highestBidMethod;
             uint256 previousBid = auction.highestBid;
             if (previousMethod == 1) {
-                bids[_auctionId][auction.highestBidder] += previousBid;
+                ethBids[_auctionId][auction.highestBidder] += previousBid;
             } else {
                 tokenBids[_auctionId][auction.highestBidder] += previousBid;
             }
-            bidMethods[_auctionId][auction.highestBidder] = previousMethod;
         }
         // 更新最高出价信息
         auction.highestBidder = msg.sender;
@@ -226,22 +248,23 @@ contract MyNFTAuction is Initializable, ReentrancyGuardTransient {
      * @dev 结束拍卖
      * @param _auctionId 拍卖ID
      * @notice 结算改为拉取模式，让用户在withdraw结算资金，此处只转移NFT
+     * @notice 若使用safeTransferFrom，卖家为合约时，会失败，需要先approve，所以改为transferFrom
      */
-    function endBidding(uint256 _auctionId) external onlyAdmin{
+    function endBidding(uint256 _auctionId) external onlyAdmin {
         Auction storage auction = auctions[_auctionId];
         // 判断当前拍卖是否结束
-        require(!auction.end&&block.timestamp >= auction.startingTime + auction.duration, "Auction not ended");
+        require(!auction.end && block.timestamp >= auction.startingTime + auction.duration, "Auction not ended");
         // 结束标记
         auction.end = true;
 
         if (auction.highestBidder != address(0)) {
             emit EndBid(_auctionId, auction.highestBidder, auction.highestBid);
             // 转移NFT给买家（竞价最高者）
-            auction.nft.safeTransferFrom(address(this), auction.highestBidder, auction.nftId);
+            auction.nft.transferFrom(address(this), auction.highestBidder, auction.nftId);
         } else {
             emit EndBid(_auctionId, address(0), 0);
             // 没有人出价，拍卖流拍
-            auction.nft.safeTransferFrom(address(this), auction.seller, auction.nftId);
+            auction.nft.transferFrom(address(this), auction.seller, auction.nftId);
         }
     }
 
@@ -251,27 +274,28 @@ contract MyNFTAuction is Initializable, ReentrancyGuardTransient {
      * @notice 拉取模式，让用户在withdraw结算资金，包括卖家收取资金，在endBidding只转移了NFT
      */
     function withdraw(uint256 _auctionId) external virtual nonReentrant {
-        Auction memory auction = auctions[_auctionId];
-        require(auction.end, "auction not ended");
-        // 结束才能提款
-        require(block.timestamp >= auction.startingTime + auction.duration, "not ended");
+        Auction storage auction = auctions[_auctionId];
+        // 当拍卖结束，管理员还未调用endBBinding时，这里把end改为true
+        require(!auction.end && block.timestamp >= auction.startingTime + auction.duration, "Auction not ended");
+        // 结束标记
+        auction.end = true;
         // 卖家提现
-        if(auction.seller == msg.sender){
-           require(!sellerSettled[_auctionId], "seller already settled");
-           uint256 bidMethod =  auction.highestBidMethod;
-           uint256 bidAmount = auction.highestBid;
-           require(bidAmount > 0, "bidAmount is zero");
-           auction.highestBid = 0;
-           sellerSettled[_auctionId] = true;
-           if (bidMethod == 1) {
+        if (auction.seller == msg.sender) {
+            require(!sellerSettled[_auctionId], "seller already settled");
+            uint256 bidMethod = auction.highestBidMethod;
+            uint256 bidAmount = auction.highestBid;
+            require(bidAmount > 0, "bidAmount is zero");
+            auction.highestBid = 0;
+            sellerSettled[_auctionId] = true;
+            if (bidMethod == 1) {
                 (bool success,) = payable(msg.sender).call{value: bidAmount}("");
                 require(success, " ETH transfer failed");
-           } else {
+            } else {
                 bool success = IERC20(auction.paymentToken).transfer(msg.sender, bidAmount);
                 require(success, "token transfer failed");
-           }
-           // 卖家已结算，避免继续落入下方退款分支
-           return;
+            }
+            // 卖家已结算，避免继续落入下方退款分支
+            return;
         }
         // 最高竞价者与非最高竞价者：退回各自被超越时的原出价（ETH/token 分别处理）
         _refund(_auctionId, auction.paymentToken);
@@ -284,13 +308,13 @@ contract MyNFTAuction is Initializable, ReentrancyGuardTransient {
      * @notice 最高竞价者与非最高竞价者：退回各自被超越时的原出价（ETH/token 分别处理）
      */
     function _refund(uint256 _auctionId, address paymentToken) internal {
-        uint256 ethAmount = bids[_auctionId][msg.sender];
+        uint256 ethAmount = ethBids[_auctionId][msg.sender];
         uint256 tokenAmount = tokenBids[_auctionId][msg.sender];
         require(ethAmount > 0 || tokenAmount > 0, "bidAmount is zero");
 
         if (ethAmount > 0) {
             // 先清零
-            bids[_auctionId][msg.sender] = 0;
+            ethBids[_auctionId][msg.sender] = 0;
             emit Withdraw(msg.sender, ethAmount);
             emit Transfer(address(this), msg.sender, ethAmount);
             // 调用合约的call方法，将eth转给msg.sender
@@ -323,9 +347,13 @@ contract MyNFTAuction is Initializable, ReentrancyGuardTransient {
             // USDC
             dataFeed = AggregatorV3Interface(USDC_USD_FEED);
         }
-        (, int256 answer,, uint256 updatedAt,) = dataFeed.latestRoundData();
-        require(answer > 0, "invalid price");
-        require(updatedAt > 0 && block.timestamp - updatedAt <= 3600, "stale price");
+        (uint80 roundId, int256 answer,, uint256 updatedAt, uint80 answeredInRound) = dataFeed.latestRoundData();
+        // require(answer > 0, "invalid price");
+        // require(updatedAt > 0 && block.timestamp - updatedAt <= 3600, "stale price");
+        // - `roundId=0, answeredInRound=0, startedAt=0, updatedAt=now` 的价格被接受，不 revert（缺 `roundId > 0 && answeredInRound >= roundId`）；
+        // - `updatedAt = now + 1` 时 `block.timestamp - updatedAt` 直接 panic `0x11`（算术下溢），不是可读错误；一旦出现时钟偏移/L2 排序器时间问题，所有 `bid` 都会以 panic 失败
+        require(roundId > 0 && answeredInRound >= roundId, "incomplete round");
+        require(updatedAt <= block.timestamp, "invalid updatedAt");
         return (uint256(answer), dataFeed.decimals());
     }
 
@@ -342,7 +370,6 @@ contract MyNFTAuction is Initializable, ReentrancyGuardTransient {
         pure
         returns (uint256)
     {
-       
         uint256 scale = 10 ** uint256(amountDecimals);
         uint256 usd = (amount * price) / scale;
         if (priceDecimals > USD_DECIMALS) {
@@ -353,7 +380,7 @@ contract MyNFTAuction is Initializable, ReentrancyGuardTransient {
         return usd;
     }
 
-    /// @dev 以 ABI 编码字节返回拍卖信息，避免 public getter 一次性返回 15 字段导致栈溢出
+    /// @dev 以 ABI 编码字节返回拍卖信息，避免 public getter 一次性返回 14 字段导致栈溢出
     function getAuctionBytes(uint256 _auctionId) external view returns (bytes memory) {
         Auction storage a = auctions[_auctionId];
         return abi.encode(
